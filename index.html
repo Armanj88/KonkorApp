@@ -79,7 +79,7 @@ button{cursor:pointer}
 .sync.warn{color:var(--danger);border-color:var(--danger)}
 .sync.warn::before{background:var(--danger)}
 @keyframes syncpulse{from{opacity:.25}to{opacity:1}}
-.syncrow{display:flex;justify-content:flex-start;margin:-4px 0 10px}
+.syncrow{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-start;margin:-4px 0 10px}
 @media (max-width:420px){.stats{display:none}}
 .tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:10px}
 .tab{border:0;background:transparent;border-radius:9px;padding:8px 10px;font-weight:700;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:8px;min-height:40px}
@@ -277,7 +277,7 @@ main{padding-block:14px}
         <h1>جمع‌بندی کنکور</h1>
         <div style="display:flex;align-items:center;gap:10px"><div class="stats" id="stats"></div><button class="btn" id="btn-zip" type="button" style="min-height:36px;padding:2px 12px;font-size:13px">خروجی ZIP</button><button class="btn" id="btn-out" type="button" style="min-height:36px;padding:2px 12px;font-size:13px">خروج</button></div>
       </div>
-      <div class="syncrow"><button type="button" class="sync off" id="sync" aria-live="polite">آماده</button></div>
+      <div class="syncrow"><button type="button" class="sync off" id="sync" aria-live="polite">آماده</button><button type="button" class="sync warn" id="keep" hidden>محافظت از فایل‌های آفلاین</button></div>
       <div class="searchrow rv">
         <input id="q" type="search" placeholder="جستجو در متن، درس و مبحث…" autocomplete="off">
         <button class="btn" id="btn-export" type="button">خروجی PDF</button>
@@ -1737,6 +1737,38 @@ function bindPt(){
   });
 }
 
+/* ---------- keep the offline copy from being cleared by the browser ---------- */
+let installEvt = null, persisted = false;
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+async function askPersist(){
+  try {
+    const st = navigator.storage;
+    if (st && st.persist) persisted = (await st.persisted()) || (await st.persist());
+  } catch(_){}
+  keepUi();
+}
+// shown until the app is opened from the home screen AND (where the browser has it) storage is persistent
+function keepUi(){
+  const b = $('keep'); if (!b) return;
+  b.hidden = isInstalled() && (persisted || isIOS);
+}
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; keepUi(); });
+window.addEventListener('appinstalled', () => { installEvt = null; askPersist(); });
+$('keep').onclick = async () => {
+  if (installEvt) {
+    const ev = installEvt; installEvt = null;
+    ev.prompt();
+    try { await ev.userChoice; } catch(_){}
+    return askPersist();
+  }
+  await askPersist();
+  if (!isInstalled()) note(isIOS
+    ? 'در Safari دکمه‌ی اشتراک‌گذاری (مربع با فلش) رو بزن، بعد «Add to Home Screen». از این به بعد از همون آیکون باز کن و با اینترنت یک بار وارد شو.'
+    : 'از منوی مرورگر (سه نقطه) گزینه‌ی «افزودن به صفحه‌ی اصلی» یا «نصب برنامه» رو بزن و از همون آیکون باز کن.', 20000);
+  else note(persisted ? 'محافظت فعال شد.' : 'برنامه نصب شده، ولی مرورگر هنوز نگهداری دائمی رو تأیید نکرده. گاهی «خروجی ZIP» بگیر.', 10000);
+};
+
 /* ---------- auth & boot ---------- */
 const CONFIGURED = SUPABASE_URL && SUPABASE_ANON_KEY && !/YOUR_/.test(SUPABASE_URL + SUPABASE_ANON_KEY) && window.supabase;
 const USER_LS = 'konkor-user';   // last signed-in user, so the app can open offline without asking Supabase
@@ -1785,11 +1817,7 @@ async function startApp(user){
   refreshList(false);
   if (PT.frameReady) ptInit();
   restoreTab();
-  if (navigator.storage && navigator.storage.persist) {
-    navigator.storage.persist().then(ok => {
-      if (!ok) note('مرورگر هنوز اجازه‌ی نگهداری دائمی نداده و ممکنه فایل‌های آفلاین رو پاک کنه. اپ رو از منوی مرورگر به صفحه‌ی اصلی گوشی اضافه کن و از همون‌جا بازش کن.', 15000);
-    }).catch(() => {});
-  }
+  askPersist();
   kickSync(50);
 }
 function stopApp(){

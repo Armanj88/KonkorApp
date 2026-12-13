@@ -1,7 +1,7 @@
 /* Service worker for جمع‌بندی کنکور PWA
    Keeps a full copy of the app (pages, scripts, fonts, icons) on the device so it opens with no internet.
    Data itself lives in IndexedDB (see index.html); Supabase requests are never cached here. */
-const CACHE = 'konkor-v5';
+const CACHE = 'konkor-v6';
 const PRECACHE = [
   './',
   './index.html',
