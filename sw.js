@@ -1,7 +1,7 @@
 /* Service worker for جمع‌بندی کنکور PWA
    Keeps a full copy of the app (pages, scripts, fonts, icons) on the device so it opens with no internet.
    Data itself lives in IndexedDB (see index.html); Supabase requests are never cached here. */
-const CACHE = 'konkor-v4';
+const CACHE = 'konkor-v5';
 const PRECACHE = [
   './',
   './index.html',
@@ -32,7 +32,13 @@ const PRECACHE = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE)
-      .then((c) => c.addAll(PRECACHE.map((u) => new Request(u, {cache: 'reload'}))))
+      .then(async (c) => {
+        const req = (u) => new Request(u, {cache: 'reload'});
+        // The app itself must be saved; a font or icon that fails must not cancel the whole install.
+        const core = PRECACHE.filter((u) => !/\.(woff2|png|svg)$/.test(u));
+        await c.addAll(core.map(req));
+        await Promise.allSettled(PRECACHE.filter((u) => !core.includes(u)).map((u) => c.add(req(u))));
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -63,7 +69,12 @@ function pageResponse(req) {
     const finish = (r) => { if (!settled && r) { settled = true; resolve(r); } };
     const timer = setTimeout(() => { fallback().then(finish); }, 3000);
     fetch(req)
-      .then((res) => { clearTimeout(timer); putCache(req, res); finish(res); })
+      .then((res) => {
+        clearTimeout(timer);
+        if (res.ok) { putCache(req, res); finish(res); return; }
+        // block page / server error: prefer the saved copy, show the response only if there is none
+        fallback().then((r) => finish(r || res));
+      })
       .catch(() => {
         clearTimeout(timer);
         fallback().then((r) => { if (r) finish(r); else if (!settled) { settled = true; resolve(Response.error()); } });
