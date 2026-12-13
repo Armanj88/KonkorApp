@@ -818,8 +818,9 @@ async function fetchAllRows(table, cols, orderCols){
     let q = sb.from(table).select(cols);
     orderCols.forEach(c => { q = q.order(c, {ascending:true}); });
     const data = chk(await q.range(from, from + 999));
-    out.push(...(data || []));
-    if (!data || data.length < 1000) break;
+    if (!Array.isArray(data)) throw new TypeError('network: invalid server response');
+    out.push(...data);
+    if (data.length < 1000) break;
   }
   return out;
 }
@@ -843,7 +844,8 @@ async function pullItems(){
   }
   // items deleted on another device
   const remote = new Set(heads.map(h => h.id));
-  const gone = [...local.values()].filter(l => !l.dirty && !remote.has(l.id));
+  // an empty server list never clears the device: it is far more likely a fault than "everything was deleted"
+  const gone = heads.length ? [...local.values()].filter(l => !l.dirty && !remote.has(l.id)) : [];
   if (gone.length) {
     const t = LDB.db.transaction('items', 'readwrite'), os = t.objectStore('items');
     gone.forEach(l => { const g = os.get(l.id); g.onsuccess = () => { if (g.result && !g.result.dirty) os.delete(l.id); }; });
@@ -854,7 +856,7 @@ async function pullItems(){
 async function pullCustom(){
   const m = chk(await sb.from('user_meta').select('chapters,subs').maybeSingle());
   const cur = await kvGet('custom');
-  if (cur && cur.dirty) return;
+  if ((cur && cur.dirty) || !m) return;
   S.custom = {chapters:m?.chapters || [], subs:m?.subs || []};
   await kvSet('custom', {chapters:S.custom.chapters, subs:S.custom.subs, dirty:0, at:Date.now()});
 }
@@ -867,7 +869,7 @@ async function pullPt(){
   const remote = new Map((res.data || []).map(r => [r.key, r]));
   const t = LDB.db.transaction('pt', 'readwrite'), os = t.objectStore('pt');
   remote.forEach((r, k) => { const l = local.get(k); if (!(l && l.dirty)) os.put({key:k, items:Array.isArray(r.items) ? r.items : [], dirty:0, at:Date.parse(r.updated_at) || 0}); });
-  local.forEach((l, k) => { if (!l.dirty && !remote.has(k)) os.delete(k); });
+  if (remote.size) local.forEach((l, k) => { if (!l.dirty && !remote.has(k)) os.delete(k); });
   await txDone(t);
   PT.notes = {};
   (await lall('pt')).forEach(r => { if (r.items.length) PT.notes[r.key] = r.items; });
@@ -1749,7 +1751,15 @@ function timedFetch(input, init){
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   if (init.signal) { if (init.signal.aborted) ctl.abort(); else init.signal.addEventListener('abort', () => ctl.abort()); }
-  return fetch(input, {...init, signal:ctl.signal}).finally(() => clearTimeout(timer));
+  const method = (init.method || (input && input.method) || 'GET').toUpperCase();
+  return fetch(input, {...init, signal:ctl.signal}).then(res => {
+    // A filtering page or a cut connection can answer "200 OK" with HTML or nothing. Treat that as offline,
+    // otherwise sync would read it as "the server has no data" and clear the copy on this device.
+    const type = res.headers.get('content-type') || '';
+    const fake = res.ok && (/text\/html/i.test(type) || (method === 'GET' && /\/rest\/v1\//.test(url) && !/json/i.test(type)));
+    if (fake) throw new TypeError('network: invalid server response');
+    return res;
+  }).finally(() => clearTimeout(timer));
 }
 function showAuth(){ $('auth').hidden = false; $('app').hidden = true; }
 let startSeq = 0;
@@ -1775,7 +1785,11 @@ async function startApp(user){
   refreshList(false);
   if (PT.frameReady) ptInit();
   restoreTab();
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch(_){}
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().then(ok => {
+      if (!ok) note('مرورگر هنوز اجازه‌ی نگهداری دائمی نداده و ممکنه فایل‌های آفلاین رو پاک کنه. اپ رو از منوی مرورگر به صفحه‌ی اصلی گوشی اضافه کن و از همون‌جا بازش کن.', 15000);
+    }).catch(() => {});
+  }
   kickSync(50);
 }
 function stopApp(){
